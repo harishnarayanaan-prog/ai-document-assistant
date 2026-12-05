@@ -1,0 +1,110 @@
+"""RAG orchestration pipeline connecting ingestion, embeddings, vector store, and answerer."""
+
+from __future__ import annotations
+
+from app.config import AppSettings
+from app.providers.embeddings import EmbeddingProvider
+from app.providers.llm import LLMProvider
+from app.schemas.rag import (
+    CitedChunk,
+    DocumentMetadata,
+    ProvidersStatusResponse,
+    QueryResponse,
+)
+from app.services.ingestion import ingest_bytes
+from app.storage.vector_store import VectorStore
+
+
+class RagPipeline:
+    """Coordinates document ingestion, cosine retrieval, threshold gating, and cited answers."""
+
+    def __init__(
+        self,
+        settings: AppSettings,
+        embedding_provider: EmbeddingProvider,
+        vector_store: VectorStore,
+        llm_provider: LLMProvider,
+    ) -> None:
+        self.settings = settings
+        self.embedder = embedding_provider
+        self.store = vector_store
+        self.llm = llm_provider
+
+    def ingest_document(self, filename: str, content: bytes) -> DocumentMetadata:
+        doc = ingest_bytes(
+            filename=filename,
+            content=content,
+            chunk_size=self.settings.chunk_size,
+            chunk_overlap=self.settings.chunk_overlap,
+            max_upload_bytes=self.settings.max_upload_bytes,
+        )
+        vectors = self.embedder.embed_texts([c.text for c in doc.chunks])
+        return self.store.add_document(doc, vectors)
+
+    def list_documents(self) -> list[DocumentMetadata]:
+        return self.store.list_documents()
+
+    def delete_document(self, doc_id: str) -> int:
+        return self.store.delete_document(doc_id)
+
+    def get_providers_status(self) -> ProvidersStatusResponse:
+        docs = self.store.list_documents()
+        return ProvidersStatusResponse(
+            embedding_provider=self.embedder.name,
+            embedding_dimension=self.embedder.dimension,
+            embedding_offline=self.embedder.is_offline,
+            llm_provider=self.llm.name,
+            llm_mode_label=self.llm.mode_label,
+            llm_offline=self.llm.is_offline,
+            similarity_threshold=self.settings.similarity_threshold,
+            total_documents=len(docs),
+            total_chunks=self.store.count_chunks(),
+        )
+
+    def query(self, question: str, top_k: int = 4) -> QueryResponse:
+        cleaned_q = question.strip()
+        if not cleaned_q:
+            raise ValueError("Question cannot be blank.")
+
+        q_vec = self.embedder.embed_query(cleaned_q)
+        raw_results = self.store.search(q_vec, top_k=top_k)
+
+        threshold = self.settings.similarity_threshold
+        relevant = [r for r in raw_results if r.score >= threshold]
+
+        if not relevant:
+            return QueryResponse(
+                question=cleaned_q,
+                answer="No relevant context found in the uploaded documents for this question.",
+                has_relevant_context=False,
+                similarity_threshold=threshold,
+                embedding_provider=self.embedder.name,
+                llm_provider=self.llm.name,
+                llm_mode_label=self.llm.mode_label,
+                citations=[],
+            )
+
+        answer_text = self.llm.generate_answer(cleaned_q, relevant)
+        citations = [
+            CitedChunk(
+                doc_id=r.chunk.doc_id,
+                chunk_id=r.chunk.chunk_id,
+                filename=r.chunk.filename,
+                page=r.chunk.page,
+                chunk_index=r.chunk.chunk_index,
+                score=round(r.score, 4),
+                text=r.chunk.text,
+            )
+            for r in relevant
+        ]
+
+        return QueryResponse(
+            question=cleaned_q,
+            answer=answer_text,
+            has_relevant_context=True,
+            similarity_threshold=threshold,
+            embedding_provider=self.embedder.name,
+            llm_provider=self.llm.name,
+            llm_mode_label=self.llm.mode_label,
+            citations=citations,
+        )
