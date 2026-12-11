@@ -12,6 +12,28 @@ from pathlib import Path
 from pypdf import PdfReader
 
 SUPPORTED_EXTENSIONS = {".pdf", ".txt", ".md"}
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def validate_safe_filename(filename: str) -> str:
+    """Reject path traversal, absolute/drive paths, and reserved Windows device names."""
+    stripped = filename.strip()
+    if not stripped:
+        raise UnsupportedFileTypeError("Filename cannot be empty.")
+    if "/" in stripped or "\\" in stripped or ".." in stripped or ":" in stripped:
+        raise UnsupportedFileTypeError(
+            f"Invalid filename '{stripped}': path traversal and directory paths are forbidden."
+        )
+    stem = Path(stripped).stem.upper()
+    if stem in _WINDOWS_RESERVED_NAMES:
+        raise UnsupportedFileTypeError(
+            f"Invalid filename '{stripped}': reserved Windows device name."
+        )
+    return stripped
 
 
 class IngestionError(Exception):
@@ -156,9 +178,7 @@ def ingest_bytes(
     doc_id: str | None = None,
 ) -> IngestedDocument:
     """Validate, parse, clean, and chunk an uploaded document."""
-    safe_name = Path(filename).name.strip()
-    if not safe_name:
-        raise UnsupportedFileTypeError("Filename cannot be empty.")
+    safe_name = validate_safe_filename(filename)
 
     if len(content) > max_upload_bytes:
         raise PayloadTooLargeError(
