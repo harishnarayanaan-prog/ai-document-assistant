@@ -29,3 +29,10 @@ logs/
 *.log
 .DS_Store
 Thumbs.db
+
+# Added by security hygiene pass
+*.db
+.coverage
+*.sqlite
+*.sqlite3
+coverage/
