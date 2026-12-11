@@ -107,3 +107,22 @@ def test_ingest_rejects_empty_corrupt_unsupported_and_oversized() -> None:
 
     with pytest.raises(CorruptOrEmptyFileError):
         ingest_bytes("corrupt.pdf", b"%PDF-1.4\nnot-a-valid-pdf")
+
+
+@pytest.mark.parametrize(
+    "bad_filename",
+    [
+        pytest.param("../x.pdf", id="unix_parent_traversal"),
+        pytest.param("..\\x.pdf", id="windows_parent_traversal"),
+        pytest.param("/etc/passwd.txt", id="unix_absolute_path"),
+        pytest.param("C:\\temp\\doc.md", id="windows_drive_path"),
+        pytest.param("CON.pdf", id="reserved_con"),
+        pytest.param("nul.txt", id="reserved_nul_lowercase"),
+        pytest.param("COM1.md", id="reserved_com1"),
+        pytest.param("LPT9.txt", id="reserved_lpt9"),
+        pytest.param("   ", id="blank_filename"),
+    ],
+)
+def test_ingest_rejects_traversal_and_reserved_filenames(bad_filename: str) -> None:
+    with pytest.raises(UnsupportedFileTypeError):
+        ingest_bytes(bad_filename, b"Valid document content.")
