@@ -37,14 +37,15 @@ Open `http://localhost:5173`.
 ### 3. Tests, Evaluation & Production Build
 
 ```powershell
-# Backend test suite (11 tests)
+# Backend test suite (21 tests, 92% coverage) & lint
 cd D:\Projects\AIDocumentAssistant\backend
-..\.venv\Scripts\pytest.exe -v
+..\.venv\Scripts\ruff.exe check app tests
+..\.venv\Scripts\pytest.exe --cov=app --cov-report=term-missing -v
 
-# Retrieval evaluation (Hit@1, Hit@3, Hit@5, MRR on sample corpus)
+# Retrieval evaluation on tiny 4-doc / 8-query sample corpus (Hit@1=0.75, Hit@3=1.0, MRR=0.8542)
 ..\.venv\Scripts\python.exe -m app.eval.evaluate
 
-# Frontend tests and production build
+# Frontend tests (3 tests via mocked fetch) and production build (239.69 kB JS, 16.69 kB CSS)
 cd D:\Projects\AIDocumentAssistant\frontend
 npm test
 npm run build
