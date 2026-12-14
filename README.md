@@ -42,9 +42,10 @@ cd D:\Projects\AIDocumentAssistant\backend
 ..\.venv\Scripts\ruff.exe check app tests
 ..\.venv\Scripts\pytest.exe --cov=app --cov-report=term-missing -v
 
-# Retrieval evaluation (synthetic corpora, hashing + "extractive, no LLM"):
+# Retrieval evaluation (synthetic corpora, "hashing + extractive, no LLM"):
 # - Easy (4 docs, 8 queries): Hit@1=0.7500, Hit@3=1.0000, MRR=0.8542
-# - Hard (8 docs, 18 answerable + 6 unanswerable): Hit@1=0.6111, Hit@3=0.7778, Hit@5=0.8889, MRR=0.7009, refusal_rate=1.0000
+# - Hard DEV (8 docs, 18 ans + 6 unans, thr=0.04): Hit@1=0.6111, Hit@3=0.7778, MRR=0.7009, refusal=0.1667, false_refusal=0.0556
+# - Locked Final (10 docs, 20 ans + 10 unans, thr=0.04): Hit@1=0.9500, Hit@3=1.0000, Hit@5=1.0000, MRR=0.9750, refusal=0.0000, false_refusal=0.0000
 ..\.venv\Scripts\python.exe -m app.eval.evaluate
 
 # Frontend tests (5 tests via mocked fetch, 97.54% lines / 86.84% branches) and production build (239.69 kB JS, 16.69 kB CSS)
