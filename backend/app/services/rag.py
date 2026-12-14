@@ -15,6 +15,22 @@ from app.services.ingestion import ingest_bytes
 from app.storage.vector_store import VectorStore
 
 
+def should_refuse_scores(
+    scores: list[float],
+    *,
+    similarity_threshold: float,
+    margin_threshold: float = 0.0,
+) -> bool:
+    """Return True when top similarity score or top1-top2 margin is below threshold."""
+    if not scores:
+        return True
+    if scores[0] < similarity_threshold:
+        return True
+    if margin_threshold > 0.0 and len(scores) >= 2 and (scores[0] - scores[1]) < margin_threshold:
+        return True
+    return False
+
+
 class RagPipeline:
     """Coordinates document ingestion, cosine retrieval, threshold gating, and cited answers."""
 
@@ -70,7 +86,12 @@ class RagPipeline:
         raw_results = self.store.search(q_vec, top_k=top_k)
 
         threshold = self.settings.similarity_threshold
-        relevant = [r for r in raw_results if r.score >= threshold]
+        scores = [r.score for r in raw_results]
+        relevant = (
+            []
+            if should_refuse_scores(scores, similarity_threshold=threshold)
+            else [r for r in raw_results if r.score >= threshold]
+        )
 
         if not relevant:
             return QueryResponse(

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,8 +12,10 @@ from typing import Any
 from app.config import AppSettings
 from app.providers.embeddings import HashingEmbeddingProvider
 from app.providers.llm import ExtractiveLLMProvider
-from app.services.rag import RagPipeline
+from app.services.rag import RagPipeline, should_refuse_scores
 from app.storage.vector_store import NumpyJsonVectorStore
+
+PROVIDER_LABEL = "hashing + extractive, no LLM"
 
 
 @dataclass(frozen=True)
@@ -164,13 +167,64 @@ HARD_EVAL_QUERIES: list[EvalQuery] = [
 ]
 
 
+def bootstrap_ci(values: list[float], seed: int = 42, n_boot: int = 1000) -> list[float]:
+    """Compute 95% bootstrap confidence interval over a list of per-query metric values."""
+    if not values:
+        return []
+    rng = random.Random(seed)
+    n = len(values)
+    means: list[float] = []
+    for _ in range(n_boot):
+        sample = [values[rng.randrange(n)] for _ in range(n)]
+        means.append(sum(sample) / n)
+    means.sort()
+    lo = means[int(0.025 * n_boot)]
+    hi = means[min(n_boot - 1, int(0.975 * n_boot))]
+    return [round(lo, 4), round(hi, 4)]
+
+
+def compute_retrieval_metrics(
+    ranks: list[int | None],
+    *,
+    answerable_refused: list[bool],
+    unanswerable_refused: list[bool],
+) -> dict[str, Any]:
+    """Compute Hit@1/3/5, MRR, refusal_rate, false_refusal_rate, and 95% bootstrap CIs."""
+    n_ans = len(ranks)
+    n_unans = len(unanswerable_refused)
+    h1 = [1.0 if (r is not None and r <= 1) else 0.0 for r in ranks]
+    h3 = [1.0 if (r is not None and r <= 3) else 0.0 for r in ranks]
+    h5 = [1.0 if (r is not None and r <= 5) else 0.0 for r in ranks]
+    rr = [1.0 / r if r is not None else 0.0 for r in ranks]
+    false_ref = [1.0 if x else 0.0 for x in answerable_refused]
+    corr_ref = [1.0 if x else 0.0 for x in unanswerable_refused]
+
+    return {
+        "answerable_queries": n_ans,
+        "unanswerable_queries": n_unans,
+        "hit_at_1": round(sum(h1) / n_ans, 4) if n_ans else 0.0,
+        "hit_at_3": round(sum(h3) / n_ans, 4) if n_ans else 0.0,
+        "hit_at_5": round(sum(h5) / n_ans, 4) if n_ans else 0.0,
+        "mrr": round(sum(rr) / n_ans, 4) if n_ans else 0.0,
+        "hit_at_1_ci": bootstrap_ci(h1),
+        "hit_at_3_ci": bootstrap_ci(h3),
+        "hit_at_5_ci": bootstrap_ci(h5),
+        "mrr_ci": bootstrap_ci(rr),
+        "refusal_rate": round(sum(corr_ref) / n_unans, 4) if n_unans else None,
+        "refusal_rate_ci": bootstrap_ci(corr_ref),
+        "false_refusal_rate": round(sum(false_ref) / n_ans, 4) if n_ans else None,
+        "false_refusal_rate_ci": bootstrap_ci(false_ref),
+    }
+
+
 def _evaluate_corpus(
     corpus: dict[str, bytes],
     queries: list[EvalQuery],
     top_k_max: int = 5,
     similarity_threshold: float = 0.0,
+    margin_threshold: float = 0.0,
 ) -> dict[str, Any]:
-    """Ingest a corpus into a temp store and compute Hit@k, MRR, and refusal rate."""
+    """Ingest a corpus into a temp store and compute Hit@k, MRR, refusal & false-refusal rates."""
     with tempfile.TemporaryDirectory() as tmp_dir:
         settings = AppSettings(
             data_dir=Path(tmp_dir),
@@ -186,24 +240,24 @@ def _evaluate_corpus(
         for fname, content in corpus.items():
             rag.ingest_document(fname, content)
 
-        hits_at_1 = 0
-        hits_at_3 = 0
-        hits_at_5 = 0
-        reciprocal_ranks: list[float] = []
-        refusals = 0
-        unanswerable_total = 0
+        ranks: list[int | None] = []
+        answerable_refused: list[bool] = []
+        unanswerable_refused: list[bool] = []
         per_query: list[dict[str, Any]] = []
 
         for item in queries:
             q_vec = embedder.embed_query(item.question)
             results = store.search(q_vec, top_k=top_k_max)
-            top_score = results[0].score if results else 0.0
+            scores = [r.score for r in results]
+            top_score = scores[0] if scores else 0.0
+            refused = should_refuse_scores(
+                scores,
+                similarity_threshold=settings.similarity_threshold,
+                margin_threshold=margin_threshold,
+            )
 
             if item.is_unanswerable:
-                unanswerable_total += 1
-                refused = top_score < settings.similarity_threshold
-                if refused:
-                    refusals += 1
+                unanswerable_refused.append(refused)
                 per_query.append(
                     {
                         "question": item.question,
@@ -224,47 +278,43 @@ def _evaluate_corpus(
                     rank_found = rank
                     break
 
-            if rank_found is not None:
-                if rank_found <= 1:
-                    hits_at_1 += 1
-                if rank_found <= 3:
-                    hits_at_3 += 1
-                if rank_found <= 5:
-                    hits_at_5 += 1
-                rr = 1.0 / rank_found
-            else:
-                rr = 0.0
-
-            reciprocal_ranks.append(rr)
+            ranks.append(rank_found)
+            answerable_refused.append(refused)
             per_query.append(
                 {
                     "question": item.question,
                     "is_unanswerable": False,
                     "expected_filename": item.expected_filename,
                     "rank_found": rank_found,
-                    "reciprocal_rank": round(rr, 4),
+                    "reciprocal_rank": round(1.0 / rank_found, 4) if rank_found else 0.0,
+                    "refused": refused,
                     "top1_filename": results[0].chunk.filename if results else None,
                     "top1_score": round(top_score, 4),
                 }
             )
 
-        n_ans = len(reciprocal_ranks)
+        metrics = compute_retrieval_metrics(
+            ranks,
+            answerable_refused=answerable_refused,
+            unanswerable_refused=unanswerable_refused,
+        )
         return {
             "dataset": "synthetic",
+            "provider_label": PROVIDER_LABEL,
             "embedding_provider": embedder.name,
             "llm_mode_label": llm.mode_label,
+            "similarity_threshold": similarity_threshold,
+            "margin_threshold": margin_threshold,
             "corpus_documents": len(corpus),
             "corpus_chunks": store.count_chunks(),
             "num_queries": len(queries),
-            "answerable_queries": n_ans,
-            "unanswerable_queries": unanswerable_total,
-            "hit_at_1": round(hits_at_1 / n_ans, 4) if n_ans else 0.0,
-            "hit_at_3": round(hits_at_3 / n_ans, 4) if n_ans else 0.0,
-            "hit_at_5": round(hits_at_5 / n_ans, 4) if n_ans else 0.0,
-            "mrr": round(sum(reciprocal_ranks) / n_ans, 4) if n_ans else 0.0,
-            "refusal_rate": round(refusals / unanswerable_total, 4) if unanswerable_total else None,
+            **metrics,
             "per_query": per_query,
         }
+
+
+CALIBRATED_SIMILARITY_THRESHOLD = 0.04
+CALIBRATED_MARGIN_THRESHOLD = 0.0
 
 
 def run_retrieval_evaluation(top_k_max: int = 5) -> dict[str, Any]:
@@ -273,19 +323,47 @@ def run_retrieval_evaluation(top_k_max: int = 5) -> dict[str, Any]:
 
 
 def run_hard_retrieval_evaluation(top_k_max: int = 5) -> dict[str, Any]:
-    """Run the 24-query hard + unanswerable evaluation over HARD_SAMPLE_CORPUS."""
+    """Run the 24-query hard DEV evaluation over HARD_SAMPLE_CORPUS."""
     return _evaluate_corpus(
         HARD_SAMPLE_CORPUS,
         HARD_EVAL_QUERIES,
         top_k_max=top_k_max,
-        similarity_threshold=0.12,
+        similarity_threshold=CALIBRATED_SIMILARITY_THRESHOLD,
+        margin_threshold=CALIBRATED_MARGIN_THRESHOLD,
+    )
+
+
+def load_final_eval_set(
+    path: Path | None = None,
+) -> tuple[dict[str, bytes], list[EvalQuery]]:
+    """Load the locked synthetic final corpus and queries from JSON."""
+    target = path or (Path(__file__).resolve().parent / "final_eval_set.json")
+    raw = json.loads(target.read_text(encoding="utf-8"))
+    corpus = {k: v.encode("utf-8") for k, v in raw["corpus"].items()}
+    queries = [EvalQuery(**q) for q in raw["queries"]]
+    return corpus, queries
+
+
+def run_final_retrieval_evaluation(top_k_max: int = 5) -> dict[str, Any]:
+    """Run the locked 30-query final evaluation over the 10-doc synthetic corpus."""
+    corpus, queries = load_final_eval_set()
+    return _evaluate_corpus(
+        corpus,
+        queries,
+        top_k_max=top_k_max,
+        similarity_threshold=CALIBRATED_SIMILARITY_THRESHOLD,
+        margin_threshold=CALIBRATED_MARGIN_THRESHOLD,
     )
 
 
 if __name__ == "__main__":
     print(
         json.dumps(
-            {"easy": run_retrieval_evaluation(), "hard": run_hard_retrieval_evaluation()},
+            {
+                "easy": run_retrieval_evaluation(),
+                "hard_dev": run_hard_retrieval_evaluation(),
+                "final": run_final_retrieval_evaluation(),
+            },
             indent=2,
         )
     )
