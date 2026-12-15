@@ -89,14 +89,15 @@ def test_api_upload_list_query_delete_and_error_codes(tmp_path: Path) -> None:
         assert len(q_body["citations"]) >= 1
         assert q_body["citations"][0]["filename"] == "notes.md"
 
-        # Unrelated query -> below threshold -> no relevant context
+        # Unrelated query -> below threshold -> low confidence + sources still shown
         r_unrel = client.post(
             "/api/query",
             json={"question": "quantum entanglement superconductors", "top_k": 3},
         )
         assert r_unrel.status_code == 200
         assert r_unrel.json()["has_relevant_context"] is False
-        assert r_unrel.json()["citations"] == []
+        assert len(r_unrel.json()["citations"]) >= 1
+        assert "[Low confidence]" in r_unrel.json()["answer"]
 
         # Delete unknown doc -> 404
         assert client.delete("/api/documents/doesnotexist").status_code == 404

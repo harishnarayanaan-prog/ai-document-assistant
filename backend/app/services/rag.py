@@ -87,16 +87,10 @@ class RagPipeline:
 
         threshold = self.settings.similarity_threshold
         scores = [r.score for r in raw_results]
-        relevant = (
-            []
-            if should_refuse_scores(scores, similarity_threshold=threshold)
-            else [r for r in raw_results if r.score >= threshold]
-        )
-
-        if not relevant:
+        if not raw_results:
             return QueryResponse(
                 question=cleaned_q,
-                answer="No relevant context found in the uploaded documents for this question.",
+                answer="No documents indexed in the store.",
                 has_relevant_context=False,
                 similarity_threshold=threshold,
                 embedding_provider=self.embedder.name,
@@ -105,7 +99,7 @@ class RagPipeline:
                 citations=[],
             )
 
-        answer_text = self.llm.generate_answer(cleaned_q, relevant)
+        is_low_confidence = should_refuse_scores(scores, similarity_threshold=threshold)
         citations = [
             CitedChunk(
                 doc_id=r.chunk.doc_id,
@@ -116,16 +110,23 @@ class RagPipeline:
                 score=round(r.score, 4),
                 text=r.chunk.text,
             )
-            for r in relevant
+            for r in raw_results
         ]
+        answer_text = self.llm.generate_answer(cleaned_q, raw_results)
+        if is_low_confidence:
+            answer_text = f"[Low confidence] {answer_text}"
 
         return QueryResponse(
             question=cleaned_q,
             answer=answer_text,
-            has_relevant_context=True,
+            has_relevant_context=not is_low_confidence,
             similarity_threshold=threshold,
             embedding_provider=self.embedder.name,
             llm_provider=self.llm.name,
-            llm_mode_label=self.llm.mode_label,
+            llm_mode_label=(
+                f"{self.llm.mode_label}; low confidence"
+                if is_low_confidence
+                else self.llm.mode_label
+            ),
             citations=citations,
         )

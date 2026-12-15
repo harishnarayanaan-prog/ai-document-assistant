@@ -46,20 +46,22 @@ def test_rag_retrieval_ranking_and_extractive_citations(tmp_path: Path) -> None:
     assert "Pydantic" in resp.answer
 
 
-def test_rag_below_threshold_returns_no_relevant_context(tmp_path: Path) -> None:
+def test_rag_below_threshold_shows_low_confidence_and_sources(tmp_path: Path) -> None:
     rag = _make_pipeline(tmp_path, threshold=0.25)
     rag.ingest_document(
         "motors.txt",
         b"Three-phase induction motors operate with rotor slip between synchronous and shaft speed.",
     )
 
-    # Completely unrelated query -> cosine similarity 0.0 < threshold
+    # Completely unrelated query -> cosine similarity 0.0 < threshold -> low confidence + sources shown
     resp = rag.query("What is the recipe for chocolate soufflé?", top_k=3)
     assert resp.has_relevant_context is False
-    assert resp.citations == []
-    assert "No relevant context found" in resp.answer
+    assert len(resp.citations) == 1
+    assert resp.citations[0].score < 0.25
+    assert "[Low confidence]" in resp.answer
+    assert "low confidence" in resp.llm_mode_label
 
-    # Empty store also returns no relevant context
+    # Empty store returns empty citations
     empty_rag = _make_pipeline(tmp_path / "empty_store")
     empty_resp = empty_rag.query("induction motor slip", top_k=3)
     assert empty_resp.has_relevant_context is False

@@ -44,8 +44,10 @@ cd D:\Projects\AIDocumentAssistant\backend
 
 # Retrieval evaluation (synthetic corpora, "hashing + extractive, no LLM"):
 # - Easy (4 docs, 8 queries): Hit@1=0.7500, Hit@3=1.0000, MRR=0.8542
-# - Hard DEV (8 docs, 18 ans + 6 unans, thr=0.04): Hit@1=0.6111, Hit@3=0.7778, MRR=0.7009, refusal=0.1667, false_refusal=0.0556
-# - Locked Final (10 docs, 20 ans + 10 unans, thr=0.04): Hit@1=0.9500, Hit@3=1.0000, Hit@5=1.0000, MRR=0.9750, refusal=0.0000, false_refusal=0.0000
+# - Hard DEV + v2 combined (54q, frozen logreg): Hit@1=0.7895, MRR=0.8452, refusal=1.0000 [0.8064, 1.0000], false_refusal=0.1316 [0.0575, 0.2733]
+# - Locked final_v3 (10 docs, 15 paraphrased ans + 15 topically adjacent unans, evaluated ONCE):
+#   Hit@1=0.4667 [0.2000, 0.7333], Hit@3=0.6667 [0.4000, 0.8667], MRR=0.5444 [0.3222, 0.7778],
+#   correct_refusal=0.2000 (3/15) [0.0705, 0.4519], false_refusal=0.0000 (0/15) [0.0000, 0.2039], AUROC=0.7467
 ..\.venv\Scripts\python.exe -m app.eval.evaluate
 
 # Frontend tests (5 tests via mocked fetch, 97.54% lines / 86.84% branches) and production build (239.69 kB JS, 16.69 kB CSS)
@@ -67,6 +69,6 @@ npm run build
 
 ## Limitations & Pending Work
 
-- Lexical `HashingVectorizer` embeddings do not capture semantic synonyms without enabling the optional `sentence_transformers` provider.
+- Lexical `HashingVectorizer` embeddings do not capture semantic synonyms and **cannot perform reliable refusal** on topically adjacent unanswerable queries (`20.0%` correct refusal rate on `final_v3`). By default, the assistant always returns retrieved sources with their similarity scores and a visible `[Low confidence]` label when below threshold rather than claiming reliable refusal.
 - Extractive answers select and order sentences directly from retrieved chunks rather than paraphrasing (`extractive, no LLM`).
 - Optional `sentence-transformers` integration, streaming responses, and Docker setup are pending / not verified.
