@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import math
 import random
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from sklearn.linear_model import LogisticRegression
 
 from app.config import AppSettings
 from app.providers.embeddings import HashingEmbeddingProvider
@@ -167,6 +171,55 @@ HARD_EVAL_QUERIES: list[EvalQuery] = [
 ]
 
 
+def wilson_ci(successes: int, total: int, z: float = 1.959963984540054) -> list[float]:
+    """Compute Wilson score 95% confidence interval for a binomial proportion."""
+    if total <= 0:
+        return []
+    p = successes / total
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = (p + z2 / (2.0 * total)) / denom
+    half = (z / denom) * math.sqrt((p * (1.0 - p) + z2 / (4.0 * total)) / total)
+    return [round(max(0.0, center - half), 4), round(min(1.0, center + half), 4)]
+
+
+def compute_auroc(labels: list[int], scores: list[float]) -> float:
+    """Compute ROC AUC (1 = positive/answerable, 0 = negative/unanswerable) with tie handling."""
+    pos = [s for y, s in zip(labels, scores, strict=True) if y == 1]
+    neg = [s for y, s in zip(labels, scores, strict=True) if y == 0]
+    if not pos or not neg:
+        return 0.5
+    wins = 0.0
+    for p_s in pos:
+        for n_s in neg:
+            if p_s > n_s:
+                wins += 1.0
+            elif p_s == n_s:
+                wins += 0.5
+    return round(wins / (len(pos) * len(neg)), 4)
+
+
+_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "by", "do", "does", "for", "from",
+        "how", "in", "is", "it", "of", "on", "or", "that", "the", "to", "was", "what",
+        "when", "where", "which", "who", "why", "with",
+    }
+)
+
+
+def query_term_coverage(question: str, chunk_text: str) -> float:
+    """Fraction of non-stopword query tokens found in chunk_text."""
+    q_tokens = [
+        t for t in re.findall(r"[a-z0-9]+", question.lower()) if len(t) >= 2 and t not in _STOPWORDS
+    ]
+    if not q_tokens:
+        return 0.0
+    c_tokens = set(re.findall(r"[a-z0-9]+", chunk_text.lower()))
+    hits = sum(1 for t in q_tokens if t in c_tokens)
+    return hits / len(q_tokens)
+
+
 def bootstrap_ci(values: list[float], seed: int = 42, n_boot: int = 1000) -> list[float]:
     """Compute 95% bootstrap confidence interval over a list of per-query metric values."""
     if not values:
@@ -211,9 +264,9 @@ def compute_retrieval_metrics(
         "hit_at_5_ci": bootstrap_ci(h5),
         "mrr_ci": bootstrap_ci(rr),
         "refusal_rate": round(sum(corr_ref) / n_unans, 4) if n_unans else None,
-        "refusal_rate_ci": bootstrap_ci(corr_ref),
+        "refusal_rate_ci": wilson_ci(int(sum(corr_ref)), n_unans),
         "false_refusal_rate": round(sum(false_ref) / n_ans, 4) if n_ans else None,
-        "false_refusal_rate_ci": bootstrap_ci(false_ref),
+        "false_refusal_rate_ci": wilson_ci(int(sum(false_ref)), n_ans),
     }
 
 
@@ -356,13 +409,196 @@ def run_final_retrieval_evaluation(top_k_max: int = 5) -> dict[str, Any]:
     )
 
 
+def load_final_v3_eval_set(
+    eval_dir: Path | None = None,
+) -> tuple[dict[str, bytes], list[EvalQuery]]:
+    """Load the locked final_v3 synthetic corpus and queries from JSON."""
+    base = eval_dir or Path(__file__).resolve().parent
+    raw_corpus = json.loads((base / "final_v3_corpus.json").read_text(encoding="utf-8"))
+    raw_queries = json.loads((base / "final_v3_queries.json").read_text(encoding="utf-8"))
+    corpus = {k: v.encode("utf-8") for k, v in raw_corpus.items()}
+    queries = [EvalQuery(**q) for q in raw_queries]
+    return corpus, queries
+
+
+def _collect_signal_rows(
+    corpus: dict[str, bytes],
+    queries: list[EvalQuery],
+    top_k_max: int = 5,
+) -> list[dict[str, Any]]:
+    """Ingest corpus and extract candidate refusal signals and retrieval ranks."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        settings = AppSettings(
+            data_dir=Path(tmp_dir),
+            chunk_size=220,
+            chunk_overlap=50,
+            similarity_threshold=0.0,
+        )
+        embedder = HashingEmbeddingProvider(n_features=2048)
+        store = NumpyJsonVectorStore(data_dir=Path(tmp_dir), dimension=embedder.dimension)
+        llm = ExtractiveLLMProvider()
+        rag = RagPipeline(settings, embedder, store, llm)
+        for fname, content in corpus.items():
+            rag.ingest_document(fname, content)
+
+        rows: list[dict[str, Any]] = []
+        for item in queries:
+            q_vec = embedder.embed_query(item.question)
+            results = store.search(q_vec, top_k=top_k_max)
+            top1 = results[0].score if results else 0.0
+            top2 = results[1].score if len(results) >= 2 else 0.0
+            margin = top1 - top2
+            cov = query_term_coverage(item.question, results[0].chunk.text) if results else 0.0
+
+            rank_found: int | None = None
+            if not item.is_unanswerable:
+                for rank, res in enumerate(results, start=1):
+                    if (
+                        res.chunk.filename == item.expected_filename
+                        and item.expected_keyword
+                        and item.expected_keyword.lower() in res.chunk.text.lower()
+                    ):
+                        rank_found = rank
+                        break
+
+            rows.append(
+                {
+                    "question": item.question,
+                    "label": 0 if item.is_unanswerable else 1,
+                    "top1_score": float(top1),
+                    "margin": float(margin),
+                    "query_term_coverage": float(cov),
+                    "rank_found": rank_found,
+                }
+            )
+        return rows
+
+
+def _best_balanced_accuracy_threshold(
+    labels: list[int], scores: list[float]
+) -> dict[str, float]:
+    """Find threshold maximizing balanced accuracy 0.5 * (TPR + TNR)."""
+    uniq = sorted(set(scores))
+    candidates = [uniq[0] - 1e-6]
+    for i in range(len(uniq) - 1):
+        candidates.append(0.5 * (uniq[i] + uniq[i + 1]))
+    candidates.append(uniq[-1] + 1e-6)
+
+    n_pos = sum(1 for y in labels if y == 1)
+    n_neg = sum(1 for y in labels if y == 0)
+    best = {"threshold": 0.0, "balanced_accuracy": -1.0, "tpr": 0.0, "tnr": 0.0}
+    for thr in candidates:
+        tp = sum(1 for y, s in zip(labels, scores, strict=True) if y == 1 and s >= thr)
+        tn = sum(1 for y, s in zip(labels, scores, strict=True) if y == 0 and s < thr)
+        tpr = tp / n_pos if n_pos else 0.0
+        tnr = tn / n_neg if n_neg else 0.0
+        bacc = 0.5 * (tpr + tnr)
+        if bacc > best["balanced_accuracy"]:
+            best = {
+                "threshold": round(thr, 4),
+                "balanced_accuracy": round(bacc, 4),
+                "tpr": round(tpr, 4),
+                "tnr": round(tnr, 4),
+            }
+    return best
+
+
+def _eval_threshold_on_rows(
+    rows: list[dict[str, Any]], score_key: str, threshold: float
+) -> dict[str, Any]:
+    """Evaluate a frozen signal + threshold on a split."""
+    ranks = [r["rank_found"] for r in rows if r["label"] == 1]
+    ans_refused = [r[score_key] < threshold for r in rows if r["label"] == 1]
+    unans_refused = [r[score_key] < threshold for r in rows if r["label"] == 0]
+    metrics = compute_retrieval_metrics(
+        ranks, answerable_refused=ans_refused, unanswerable_refused=unans_refused
+    )
+    tp = sum(1 for x in ans_refused if not x)
+    tn = sum(1 for x in unans_refused if x)
+    tpr = tp / len(ans_refused) if ans_refused else 0.0
+    tnr = tn / len(unans_refused) if unans_refused else 0.0
+    metrics["balanced_accuracy"] = round(0.5 * (tpr + tnr), 4)
+    return metrics
+
+
+def run_refusal_study() -> dict[str, Any]:
+    """Train/select refusal rule on DEV (hard_dev + final_v2) and evaluate final_v3 ONCE."""
+    final_v2_corpus, final_v2_queries = load_final_eval_set()
+    dev_rows = _collect_signal_rows(HARD_SAMPLE_CORPUS, HARD_EVAL_QUERIES) + _collect_signal_rows(
+        final_v2_corpus, final_v2_queries
+    )
+
+    v3_corpus, v3_queries = load_final_v3_eval_set()
+    v3_rows = _collect_signal_rows(v3_corpus, v3_queries)
+
+    # Fit logistic regression on DEV only
+    x_dev = [[r["top1_score"], r["margin"], r["query_term_coverage"]] for r in dev_rows]
+    y_dev = [r["label"] for r in dev_rows]
+    clf = LogisticRegression(random_state=42, max_iter=1000)
+    clf.fit(x_dev, y_dev)
+
+    for r in dev_rows:
+        r["combined_logreg"] = float(
+            clf.predict_proba([[r["top1_score"], r["margin"], r["query_term_coverage"]]])[0][1]
+        )
+    for r in v3_rows:
+        r["combined_logreg"] = float(
+            clf.predict_proba([[r["top1_score"], r["margin"], r["query_term_coverage"]]])[0][1]
+        )
+
+    signals = ["top1_score", "margin", "query_term_coverage", "combined_logreg"]
+    dev_signal_stats: dict[str, Any] = {}
+    v3_aurocs: dict[str, float] = {}
+    v3_labels = [r["label"] for r in v3_rows]
+
+    best_signal = "top1_score"
+    best_bacc = -1.0
+    best_thr = 0.0
+
+    for sig in signals:
+        dev_scores = [r[sig] for r in dev_rows]
+        v3_scores = [r[sig] for r in v3_rows]
+        auroc_dev = compute_auroc(y_dev, dev_scores)
+        auroc_v3 = compute_auroc(v3_labels, v3_scores)
+        bacc_info = _best_balanced_accuracy_threshold(y_dev, dev_scores)
+        dev_signal_stats[sig] = {"auroc_dev": auroc_dev, **bacc_info}
+        v3_aurocs[sig] = auroc_v3
+        if bacc_info["balanced_accuracy"] > best_bacc:
+            best_bacc = bacc_info["balanced_accuracy"]
+            best_signal = sig
+            best_thr = bacc_info["threshold"]
+
+    dev_frozen_metrics = _eval_threshold_on_rows(dev_rows, best_signal, best_thr)
+    v3_frozen_metrics = _eval_threshold_on_rows(v3_rows, best_signal, best_thr)
+
+    return {
+        "provider_label": PROVIDER_LABEL,
+        "dev_counts": {"answerable": sum(y_dev), "unanswerable": len(y_dev) - sum(y_dev)},
+        "final_v3_counts": {
+            "answerable": sum(v3_labels),
+            "unanswerable": len(v3_labels) - sum(v3_labels),
+        },
+        "dev_signals": dev_signal_stats,
+        "final_v3_aurocs": v3_aurocs,
+        "selected_rule": {
+            "signal": best_signal,
+            "threshold": best_thr,
+            "logreg_coef": [round(float(c), 4) for c in clf.coef_[0]],
+            "logreg_intercept": round(float(clf.intercept_[0]), 4),
+        },
+        "dev_selected_metrics": dev_frozen_metrics,
+        "final_v3_selected_metrics": v3_frozen_metrics,
+    }
+
+
 if __name__ == "__main__":
     print(
         json.dumps(
             {
                 "easy": run_retrieval_evaluation(),
                 "hard_dev": run_hard_retrieval_evaluation(),
-                "final": run_final_retrieval_evaluation(),
+                "final_v2": run_final_retrieval_evaluation(),
+                "refusal_study": run_refusal_study(),
             },
             indent=2,
         )
