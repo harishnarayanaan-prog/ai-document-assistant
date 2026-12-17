@@ -1,0 +1,222 @@
+{
+  "hashing": {
+    "provider": "hashing (HashingEmbeddingProvider, offline)",
+    "final_v4_sha256": "218125cd003c7f16d551db38112f0f52921c75d52927a4ea9b6c1f2784f31c7a",
+    "retrieval": {
+      "n_answerable": 15,
+      "hit@1": {
+        "mean": 0.6,
+        "ci_95": [
+          0.3333,
+          0.8667
+        ]
+      },
+      "hit@3": {
+        "mean": 0.8,
+        "ci_95": [
+          0.6,
+          1.0
+        ]
+      },
+      "hit@5": {
+        "mean": 0.8,
+        "ci_95": [
+          0.6,
+          1.0
+        ]
+      },
+      "mrr": {
+        "mean": 0.6778,
+        "ci_95": [
+          0.4667,
+          0.8889
+        ]
+      }
+    },
+    "selected_rule": {
+      "signal": "query_term_coverage",
+      "threshold": 0.1548
+    },
+    "dev_signals": {
+      "top1_score": {
+        "auroc_dev": 0.766,
+        "threshold": 0.143,
+        "balanced_accuracy": 0.759,
+        "tpr": 0.6792,
+        "tnr": 0.8387
+      },
+      "margin": {
+        "auroc_dev": 0.7736,
+        "threshold": 0.0471,
+        "balanced_accuracy": 0.7629,
+        "tpr": 0.6226,
+        "tnr": 0.9032
+      },
+      "query_term_coverage": {
+        "auroc_dev": 0.8436,
+        "threshold": 0.1548,
+        "balanced_accuracy": 0.8195,
+        "tpr": 0.7358,
+        "tnr": 0.9032
+      },
+      "combined_logreg": {
+        "auroc_dev": 0.8637,
+        "threshold": 0.5686,
+        "balanced_accuracy": 0.8195,
+        "tpr": 0.7358,
+        "tnr": 0.9032
+      }
+    },
+    "final_v4_aurocs": {
+      "top1_score": 0.6333,
+      "margin": 0.5689,
+      "query_term_coverage": 0.7822,
+      "combined_logreg": 0.7867
+    },
+    "final_v4_refusal": {
+      "answerable_queries": 15,
+      "unanswerable_queries": 15,
+      "hit_at_1": 0.6,
+      "hit_at_3": 0.8,
+      "hit_at_5": 0.8,
+      "mrr": 0.6778,
+      "hit_at_1_ci": [
+        0.3333,
+        0.8667
+      ],
+      "hit_at_3_ci": [
+        0.6,
+        1.0
+      ],
+      "hit_at_5_ci": [
+        0.6,
+        1.0
+      ],
+      "mrr_ci": [
+        0.4667,
+        0.8889
+      ],
+      "refusal_rate": 0.8,
+      "refusal_rate_ci": [
+        0.5481,
+        0.9295
+      ],
+      "false_refusal_rate": 0.4,
+      "false_refusal_rate_ci": [
+        0.1982,
+        0.6425
+      ],
+      "balanced_accuracy": 0.7
+    }
+  },
+  "neural": {
+    "provider": "sentence-transformers:all-MiniLM-L6-v2 (real model, Live-smoke verified)",
+    "final_v4_sha256": "218125cd003c7f16d551db38112f0f52921c75d52927a4ea9b6c1f2784f31c7a",
+    "retrieval": {
+      "n_answerable": 15,
+      "hit@1": {
+        "mean": 1.0,
+        "ci_95": [
+          1.0,
+          1.0
+        ]
+      },
+      "hit@3": {
+        "mean": 1.0,
+        "ci_95": [
+          1.0,
+          1.0
+        ]
+      },
+      "hit@5": {
+        "mean": 1.0,
+        "ci_95": [
+          1.0,
+          1.0
+        ]
+      },
+      "mrr": {
+        "mean": 1.0,
+        "ci_95": [
+          1.0,
+          1.0
+        ]
+      }
+    },
+    "selected_rule": {
+      "signal": "top1_score",
+      "threshold": 0.3884
+    },
+    "dev_signals": {
+      "top1_score": {
+        "auroc_dev": 0.9099,
+        "threshold": 0.3884,
+        "balanced_accuracy": 0.8372,
+        "tpr": 0.8679,
+        "tnr": 0.8065
+      },
+      "margin": {
+        "auroc_dev": 0.787,
+        "threshold": 0.16,
+        "balanced_accuracy": 0.7562,
+        "tpr": 0.6415,
+        "tnr": 0.871
+      },
+      "query_term_coverage": {
+        "auroc_dev": 0.8329,
+        "threshold": 0.2929,
+        "balanced_accuracy": 0.7818,
+        "tpr": 0.6604,
+        "tnr": 0.9032
+      },
+      "combined_logreg": {
+        "auroc_dev": 0.8892,
+        "threshold": 0.5474,
+        "balanced_accuracy": 0.8211,
+        "tpr": 0.8679,
+        "tnr": 0.7742
+      }
+    },
+    "final_v4_aurocs": {
+      "top1_score": 0.9111,
+      "margin": 0.7422,
+      "query_term_coverage": 0.88,
+      "combined_logreg": 0.9022
+    },
+    "final_v4_refusal": {
+      "answerable_queries": 15,
+      "unanswerable_queries": 15,
+      "hit_at_1": 1.0,
+      "hit_at_3": 1.0,
+      "hit_at_5": 1.0,
+      "mrr": 1.0,
+      "hit_at_1_ci": [
+        1.0,
+        1.0
+      ],
+      "hit_at_3_ci": [
+        1.0,
+        1.0
+      ],
+      "hit_at_5_ci": [
+        1.0,
+        1.0
+      ],
+      "mrr_ci": [
+        1.0,
+        1.0
+      ],
+      "refusal_rate": 0.8,
+      "refusal_rate_ci": [
+        0.5481,
+        0.9295
+      ],
+      "false_refusal_rate": 0.1333,
+      "false_refusal_rate_ci": [
+        0.0374,
+        0.3788
+      ],
+      "balanced_accuracy": 0.8333
+    }
+  }
+}

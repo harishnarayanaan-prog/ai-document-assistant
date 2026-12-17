@@ -48,6 +48,13 @@ cd D:\Projects\AIDocumentAssistant\backend
 # - Locked final_v3 (10 docs, 15 paraphrased ans + 15 topically adjacent unans, evaluated ONCE):
 #   Hit@1=0.4667 [0.2000, 0.7333], Hit@3=0.6667 [0.4000, 0.8667], MRR=0.5444 [0.3222, 0.7778],
 #   correct_refusal=0.2000 (3/15) [0.0705, 0.4519], false_refusal=0.0000 (0/15) [0.0000, 0.2039], AUROC=0.7467
+# - Locked final_v4 (10 synthetic docs, 30 queries: 15 paraphrases + 15 adjacent unanswerables; SHA-256 218125cd...31c7a):
+#   - Hashing (HashingEmbeddingProvider, offline): Hit@1=0.6000 [0.3333, 0.8667], Hit@3=0.8000 [0.6000, 1.0000], MRR=0.6778 [0.4667, 0.8889],
+#     correct_refusal=0.8000 [0.5481, 0.9295], false_refusal=0.4000 [0.1982, 0.6425], AUROC=0.7822 (query_term_coverage)
+#   - Neural (sentence-transformers:all-MiniLM-L6-v2, Live-smoke verified): Hit@1=1.0000 [1.0000, 1.0000], Hit@3=1.0000 [1.0000, 1.0000], MRR=1.0000 [1.0000, 1.0000],
+#     correct_refusal=0.8000 [0.5481, 0.9295], false_refusal=0.1333 [0.0374, 0.3788], AUROC=0.9111 (top1_score)
+#   Note: Neural embeddings fix paraphrase retrieval and reduce false refusals, but 3/15 adjacent unanswerables still pass the threshold;
+#   therefore the UI keeps the low-confidence label behaviour rather than claiming reliable hard refusal.
 ..\.venv\Scripts\python.exe -m app.eval.evaluate
 
 # Frontend tests (5 tests via mocked fetch, 97.54% lines / 86.84% branches) and production build (239.69 kB JS, 16.69 kB CSS)
