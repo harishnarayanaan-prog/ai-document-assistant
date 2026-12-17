@@ -1,0 +1,4 @@
+# Optional neural embedding dependencies (verified on Python 3.14.3)
+sentence-transformers==6.3.0
+torch==2.16.0
+transformers==5.27.1

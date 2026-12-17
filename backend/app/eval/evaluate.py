@@ -14,7 +14,11 @@ from typing import Any
 from sklearn.linear_model import LogisticRegression
 
 from app.config import AppSettings
-from app.providers.embeddings import HashingEmbeddingProvider
+from app.providers.embeddings import (
+    EmbeddingProvider,
+    HashingEmbeddingProvider,
+    SentenceTransformerEmbeddingProvider,
+)
 from app.providers.llm import ExtractiveLLMProvider
 from app.services.rag import RagPipeline, should_refuse_scores
 from app.storage.vector_store import NumpyJsonVectorStore
@@ -425,6 +429,7 @@ def _collect_signal_rows(
     corpus: dict[str, bytes],
     queries: list[EvalQuery],
     top_k_max: int = 5,
+    embedder: EmbeddingProvider | None = None,
 ) -> list[dict[str, Any]]:
     """Ingest corpus and extract candidate refusal signals and retrieval ranks."""
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -434,7 +439,7 @@ def _collect_signal_rows(
             chunk_overlap=50,
             similarity_threshold=0.0,
         )
-        embedder = HashingEmbeddingProvider(n_features=2048)
+        embedder = embedder or HashingEmbeddingProvider(n_features=2048)
         store = NumpyJsonVectorStore(data_dir=Path(tmp_dir), dimension=embedder.dimension)
         llm = ExtractiveLLMProvider()
         rag = RagPipeline(settings, embedder, store, llm)
@@ -589,6 +594,94 @@ def run_refusal_study() -> dict[str, Any]:
         "dev_selected_metrics": dev_frozen_metrics,
         "final_v3_selected_metrics": v3_frozen_metrics,
     }
+
+
+def _retrieval_metrics_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute Hit@1/3/5 and MRR with bootstrap 95% CIs over answerable rows."""
+    ans_rows = [r for r in rows if r["label"] == 1]
+    hit1_vals = [1.0 if (r["rank_found"] is not None and r["rank_found"] <= 1) else 0.0 for r in ans_rows]
+    hit3_vals = [1.0 if (r["rank_found"] is not None and r["rank_found"] <= 3) else 0.0 for r in ans_rows]
+    hit5_vals = [1.0 if (r["rank_found"] is not None and r["rank_found"] <= 5) else 0.0 for r in ans_rows]
+    rr_vals = [1.0 / r["rank_found"] if r["rank_found"] is not None else 0.0 for r in ans_rows]
+    n = len(ans_rows)
+    return {
+        "n_answerable": n,
+        "hit@1": {"mean": round(sum(hit1_vals) / n, 4), "ci_95": bootstrap_ci(hit1_vals)},
+        "hit@3": {"mean": round(sum(hit3_vals) / n, 4), "ci_95": bootstrap_ci(hit3_vals)},
+        "hit@5": {"mean": round(sum(hit5_vals) / n, 4), "ci_95": bootstrap_ci(hit5_vals)},
+        "mrr": {"mean": round(sum(rr_vals) / n, 4), "ci_95": bootstrap_ci(rr_vals)},
+    }
+
+
+def evaluate_embedding_on_v4(embedder: EmbeddingProvider, provider_label: str) -> dict[str, Any]:
+    """Select refusal rule on DEV (earlier sets) and evaluate ONCE on final_v4."""
+    from app.eval.final_v4 import FINAL_V4_CORPUS, FINAL_V4_QUERIES, final_v4_sha256
+
+    final_v2_corpus, final_v2_queries = load_final_eval_set()
+    v3_corpus, v3_queries = load_final_v3_eval_set()
+    dev_rows = (
+        _collect_signal_rows(HARD_SAMPLE_CORPUS, HARD_EVAL_QUERIES, embedder=embedder)
+        + _collect_signal_rows(final_v2_corpus, final_v2_queries, embedder=embedder)
+        + _collect_signal_rows(v3_corpus, v3_queries, embedder=embedder)
+    )
+    v4_rows = _collect_signal_rows(FINAL_V4_CORPUS, FINAL_V4_QUERIES, embedder=embedder)
+
+    x_dev = [[r["top1_score"], r["margin"], r["query_term_coverage"]] for r in dev_rows]
+    y_dev = [r["label"] for r in dev_rows]
+    clf = LogisticRegression(random_state=42, max_iter=1000)
+    clf.fit(x_dev, y_dev)
+
+    for r in dev_rows:
+        r["combined_logreg"] = float(
+            clf.predict_proba([[r["top1_score"], r["margin"], r["query_term_coverage"]]])[0][1]
+        )
+    for r in v4_rows:
+        r["combined_logreg"] = float(
+            clf.predict_proba([[r["top1_score"], r["margin"], r["query_term_coverage"]]])[0][1]
+        )
+
+    signals = ["top1_score", "margin", "query_term_coverage", "combined_logreg"]
+    best_signal = "top1_score"
+    best_bacc = -1.0
+    best_thr = 0.0
+    dev_signals: dict[str, Any] = {}
+    v4_aurocs: dict[str, float] = {}
+    v4_labels = [r["label"] for r in v4_rows]
+
+    for sig in signals:
+        dev_scores = [r[sig] for r in dev_rows]
+        v4_scores = [r[sig] for r in v4_rows]
+        bacc_info = _best_balanced_accuracy_threshold(y_dev, dev_scores)
+        dev_signals[sig] = {"auroc_dev": compute_auroc(y_dev, dev_scores), **bacc_info}
+        v4_aurocs[sig] = compute_auroc(v4_labels, v4_scores)
+        if bacc_info["balanced_accuracy"] > best_bacc:
+            best_bacc = bacc_info["balanced_accuracy"]
+            best_signal = sig
+            best_thr = bacc_info["threshold"]
+
+    return {
+        "provider": provider_label,
+        "final_v4_sha256": final_v4_sha256(),
+        "retrieval": _retrieval_metrics_from_rows(v4_rows),
+        "selected_rule": {"signal": best_signal, "threshold": best_thr},
+        "dev_signals": dev_signals,
+        "final_v4_aurocs": v4_aurocs,
+        "final_v4_refusal": _eval_threshold_on_rows(v4_rows, best_signal, best_thr),
+    }
+
+
+def run_neural_vs_hashing_v4_study() -> dict[str, Any]:
+    """Run final_v4 comparison between HashingEmbeddingProvider and SentenceTransformer."""
+    hashing_res = evaluate_embedding_on_v4(
+        HashingEmbeddingProvider(n_features=2048),
+        "hashing (HashingEmbeddingProvider, offline)",
+    )
+    neural_embedder = SentenceTransformerEmbeddingProvider(model_name="all-MiniLM-L6-v2")
+    neural_res = evaluate_embedding_on_v4(
+        neural_embedder,
+        "sentence-transformers:all-MiniLM-L6-v2 (real model, Live-smoke verified)",
+    )
+    return {"hashing": hashing_res, "neural": neural_res}
 
 
 if __name__ == "__main__":
